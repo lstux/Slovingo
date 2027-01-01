@@ -25,7 +25,7 @@ static char s_answer[SLV_TEXT];                     /* what is expected */
 static char s_words[WORDS][64];
 static int s_word_count, s_chosen[WORDS], s_chosen_count, s_expected;
 static lv_obj_t *s_word_buttons[WORDS];
-static lv_obj_t *s_built, *s_buttons[2 * PAIRS], *s_feedback;
+static lv_obj_t *s_built, *s_buttons[2 * PAIRS], *s_feedback, *s_fox;
 static int s_pair_of[2 * PAIRS], s_picked, s_left_to_pair, s_mistakes;
 
 static void ask(void);
@@ -71,6 +71,7 @@ static void answered(bool right, const char *expected)
     snprintf(text, sizeof(text), right ? "Bravo !" : "La réponse : %s", expected);
     lv_label_set_text(s_feedback, text);
     lv_obj_set_style_text_color(s_feedback, right ? SLV_GREEN : SLV_RED, 0);
+    lv_image_set_src(s_fox, right ? &slv_fox_happy : &slv_fox_sad);
     s_next = lv_timer_create(next, right ? 900 : 2800, NULL);
 }
 
@@ -263,6 +264,7 @@ static void ask(void)
         hint = "Relie chaque mot à sa traduction";
         prompt[0] = 0;
     }
+    slv_bar(body, slv_width(), 14, s_at, s_count, lv_color_hex(0xffc93c));
     slv_label(body, hint, &slv_font_text, SLV_MUTED);
     if (prompt[0]) {
         lv_obj_t *label = slv_label(body, prompt, &slv_font_big, lv_color_white());
@@ -282,20 +284,54 @@ static void ask(void)
     } else {
         match(body, e);
     }
-    s_feedback = slv_label(body, "", &slv_font_title, SLV_GREEN);
-    lv_obj_set_width(s_feedback, lv_pct(100));
+    lv_obj_t *foot = slv_row(body);
+    s_fox = slv_image(foot, &slv_fox_think);
+    s_feedback = slv_label(foot, "", &slv_font_title, SLV_GREEN);
+    lv_obj_set_width(s_feedback, slv_width() - 150);
 }
 
 static void again(lv_event_t *event);
+static void to_next_sheet(lv_event_t *event) { slv_next_sheet(); }
+
+/* A phrase of the course for the score, as on the web */
+static const cJSON *cheer(int percent)
+{
+    const char *tier = percent == 100 ? "perfect" : percent >= 90 ? "great" : percent >= 70 ? "good" : percent >= SLV_DONE ? "ok" : "retry";
+    const cJSON *list = cJSON_GetObjectItem(slv_cheers(), tier);
+    const int n = cJSON_GetArraySize(list);
+    return n ? cJSON_GetArrayItem(list, esp_random() % n) : NULL;
+}
 
 static void result(void)
 {
+    const int percent = s_right * 100 / s_count;
+    const bool record = slv_record(slv_sheet_id(), percent);
     lv_obj_t *body = slv_page(s_title, s_back);
-    char text[32];
+    lv_obj_t *faces = slv_row(body);
+    lv_obj_set_flex_align(faces, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    slv_image(faces, percent >= 70 ? &slv_fox_happy : percent >= SLV_DONE ? &slv_fox_think : &slv_fox_sad);
+    static char text[200];
     snprintf(text, sizeof(text), "%d / %d", s_right, s_count);
-    slv_label(body, "Série terminée", &slv_font_title, SLV_MUTED);
-    slv_label(body, text, &slv_font_big, SLV_GREEN);
-    slv_button(body, "Recommencer", slv_width() / 2, again, 0);
+    slv_label(faces, text, &slv_font_big, percent >= SLV_DONE ? SLV_GREEN : SLV_RED);
+    if (percent >= 70) slv_image(faces, &slv_rabbit);
+
+    const cJSON *words = cheer(percent);
+    lv_obj_t *panel = slv_panel(body, SLV_PANEL);
+    if (words) {
+        slv_clean(slv_str(words, "t"), text, sizeof(text));
+        slv_label(panel, text, &slv_font_title, lv_color_white());
+        slv_clean(slv_str(words, "n"), text, sizeof(text));
+        slv_label(panel, text, &slv_font_text, SLV_MUTED);
+    }
+    if (record) slv_label(panel, "Nouveau record !", &slv_font_title, lv_color_hex(0xffc93c));
+    const int days = slv_streak();
+    if (days > 1) {
+        snprintf(text, sizeof(text), "%d jours de suite !", days);
+        slv_label(panel, text, &slv_font_text, lv_color_white());
+    }
+    lv_obj_t *row = slv_row(body);
+    slv_button(row, "Recommencer", (slv_width() - SLV_GAP) / 2, again, 0);
+    if (slv_has_next_sheet()) slv_button(row, "Fiche suivante", (slv_width() - SLV_GAP) / 2, to_next_sheet, 0);
 }
 
 static void start(void)

@@ -7,8 +7,11 @@ Elle lit les cours publiés par le moteur (`courses.json` puis l'export de `src/
 fiches à lire avec leurs images, et les exercices écrits (choix multiple, mot manquant, mots à remettre dans l'ordre, mots
 à relier). Ce qui a été reçu est gardé dans `/sd/slovingo`, pour continuer sans réseau.
 
+La progression est gardée dans les réglages d'EspOS : meilleur score de chaque fiche, dernière fiche ouverte (« Continuer »),
+jours de suite.
+
 Pas encore là : le son (le site utilise la synthèse vocale du navigateur, que la carte n'a pas ; les exercices `listen`
-sont laissés de côté), la progression, la carte d'aventure, le choix du prénom à l'écran (clé de configuration `slv_name`).
+sont laissés de côté), la carte d'aventure, le choix du prénom à l'écran (clé de configuration `slv_name`).
 
 ## Construire et installer
 
@@ -21,6 +24,10 @@ tools/build.sh elf jc1060p470_rev3 /chemin/vers/Slovingo/esp32/espos/slovingo
 
 Copier `build/jc1060p470_rev3/elf-slovingo/slovingo.app.elf` dans `/sd/bin/slovingo.elf` (gestionnaire de fichiers de la
 page web d'EspOS), puis la lancer depuis les applications ou avec `slovingo` dans le terminal.
+
+## Images
+
+`slv_art.c` (mascottes du site, emoji Noto Color Emoji, SIL OFL) se régénère avec `python3 esp32/espos/tools/gen_art.py`.
 
 ## Polices
 

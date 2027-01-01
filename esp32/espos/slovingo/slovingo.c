@@ -34,6 +34,7 @@ static void to_sheets(lv_event_t *event) { slv_go(SLV_SHEETS, s_series_first); }
 static void to_reading(lv_event_t *event) { slv_go(SLV_READ, s_sheet_at); }
 static void to_quiz(lv_event_t *event) { slv_go(SLV_QUIZ, 0); }
 static void to_next(lv_event_t *event) { slv_go(SLV_READ, s_sheet_at + 1); }
+static void to_last(lv_event_t *event) { slv_go(SLV_READ, (intptr_t)lv_event_get_user_data(event)); }
 static void series_chosen(lv_event_t *event) { slv_go(SLV_SHEETS, (intptr_t)lv_event_get_user_data(event)); }
 static void sheet_chosen(lv_event_t *event) { slv_go(SLV_READ, (intptr_t)lv_event_get_user_data(event)); }
 
@@ -90,20 +91,98 @@ static void series_name(int first, char *out, size_t size)
     slv_clean(name, out, size);
 }
 
+const char *slv_sheet_id(void) { return slv_str(sheet_entry(s_sheet_at), "id"); }
+const slv_theme_t *slv_sheet_theme(void) { return slv_theme(slv_str(sheet_entry(s_sheet_at), "theme")); }
+const cJSON *slv_cheers(void) { return cJSON_GetObjectItem(s_index, "cheers"); }
+bool slv_has_next_sheet(void) { return s_sheet_at + 1 < sheet_count(); }
+void slv_next_sheet(void) { slv_go(SLV_READ, s_sheet_at + 1); }
+
+static bool done(int i) { return slv_best(slv_str(sheet_entry(i), "id")) >= SLV_DONE; }
+
+static bool has_exercises(int i) { return cJSON_GetArraySize(cJSON_GetObjectItem(sheet_entry(i), "ex")) > 0; }
+
+/* The fox, the greeting of the course, the days in a row and how far the course is */
+static void welcome(lv_obj_t *body, int done_count, int with_exercises)
+{
+    lv_obj_t *panel = lv_obj_create(body);
+    lv_obj_remove_style_all(panel);
+    lv_obj_set_size(panel, slv_width(), 156);
+    lv_obj_set_style_radius(panel, 22, 0);
+    lv_obj_set_style_bg_color(panel, lv_color_hex(0x1560b0), 0);
+    lv_obj_set_style_bg_grad_color(panel, lv_color_hex(0x0a2c55), 0);
+    lv_obj_set_style_bg_grad_dir(panel, LV_GRAD_DIR_HOR, 0);
+    lv_obj_set_style_bg_opa(panel, LV_OPA_COVER, 0);
+    lv_obj_set_scrollable(panel, false);
+    lv_obj_align(slv_image(panel, &slv_fox_happy), LV_ALIGN_LEFT_MID, 16, 0);
+
+    const cJSON *greeting = cJSON_GetObjectItem(s_index, "greeting");
+    char text[128];
+    slv_clean(*slv_str(greeting, "t") ? slv_str(greeting, "t") : "Ahoj, [USER_NAME]!", text, sizeof(text));
+    lv_obj_set_pos(slv_label(panel, text, &slv_font_big, lv_color_white()), 164, 18);
+    slv_clean(slv_str(greeting, "n"), text, sizeof(text));
+    lv_obj_set_pos(slv_label(panel, text, &slv_font_text, lv_color_hex(0xbcd6f2)), 164, 74);
+
+    lv_obj_set_pos(slv_bar(panel, slv_width() / 2, 14, done_count, with_exercises, lv_color_hex(0xffc93c)), 164, 120);
+    snprintf(text, sizeof(text), "%d / %d fiches", done_count, with_exercises);
+    lv_obj_set_pos(slv_label(panel, text, &slv_font_text, lv_color_white()), 180 + slv_width() / 2, 112);
+
+    const int days = slv_streak();
+    if (days) {
+        lv_obj_align(slv_image(panel, &slv_fire), LV_ALIGN_TOP_RIGHT, -150, 20);
+        snprintf(text, sizeof(text), "%d jour%s", days, days > 1 ? "s" : "");
+        lv_obj_align(slv_label(panel, text, &slv_font_title, lv_color_white()), LV_ALIGN_TOP_RIGHT, -20, 24);
+    }
+}
+
 static void show_series(void)
 {
     char title[96];
     slv_clean(slv_str(s_index, "title"), title, sizeof(title));
     lv_obj_t *body = slv_page(s_index ? title : "Slovingo", NULL);
     if (!s_index) slv_label(body, "Ce cours n'a pas pu être lu.\nVérifie le Wi-Fi.", &slv_font_title, SLV_RED);
+
+    int done_count = 0, with_exercises = 0, last = -1;
+    char last_id[96];
+    const bool played = slv_read_last_sheet(last_id, sizeof(last_id));
+    for (int i = 0; i < sheet_count(); i++) {
+        if (has_exercises(i)) {
+            with_exercises++;
+            done_count += done(i);
+        }
+        if (played && !strcmp(slv_str(sheet_entry(i), "id"), last_id)) last = i;
+    }
+    if (s_index) welcome(body, done_count, with_exercises);
+    if (last >= 0) {
+        char text[200];
+        slv_clean(slv_str(sheet_entry(last), "title"), title, sizeof(title));
+        snprintf(text, sizeof(text), "Continuer : %s", title);
+        lv_obj_set_style_bg_color(slv_button(body, text, slv_width(), to_last, last), lv_color_hex(0x1f8a6b), 0);
+    }
+
     lv_obj_t *row = slv_row(body);
+    const int width = (slv_width() - 2 * SLV_GAP) / 3;
     for (int i = 0; i < sheet_count();) {
-        int n = 1;
-        while (i + n < sheet_count() && same_series(i, i + n)) n++;
-        char name[96], text[128];
+        int n = 1, exercised = has_exercises(i), finished = has_exercises(i) && done(i);
+        while (i + n < sheet_count() && same_series(i, i + n)) {
+            if (has_exercises(i + n)) {
+                exercised++;
+                finished += done(i + n);
+            }
+            n++;
+        }
+        const slv_theme_t *theme = slv_theme(slv_str(sheet_entry(i), "theme"));
+        lv_obj_t *tile = slv_tile(row, width, 116, theme->color, series_chosen, i);
+        lv_obj_align(slv_image(tile, theme->icon), LV_ALIGN_LEFT_MID, 14, 0);
+        char name[96], count[32];
         series_name(i, name, sizeof(name));
-        snprintf(text, sizeof(text), "%s\n%d fiche%s", name, n, n > 1 ? "s" : "");
-        slv_button(row, text, (slv_width() - 2 * SLV_GAP) / 3, series_chosen, i);
+        lv_obj_t *label = slv_label(tile, name, &slv_font_title, lv_color_white());
+        lv_obj_set_size(label, width - 104, lv_font_get_line_height(&slv_font_title));
+        lv_label_set_long_mode(label, LV_LABEL_LONG_MODE_DOTS);
+        lv_obj_set_pos(label, 92, 16);
+        snprintf(count, sizeof(count), "%d fiche%s", n, n > 1 ? "s" : "");
+        lv_obj_set_pos(slv_label(tile, count, &slv_font_text, lv_color_hex(0xe4ecea)), 92, 56);
+        if (exercised) lv_obj_set_pos(slv_bar(tile, width - 112, 8, finished, exercised, lv_color_hex(0xffc93c)), 92, 94);
+        if (exercised && finished == exercised) lv_obj_align(slv_image(tile, &slv_star), LV_ALIGN_TOP_RIGHT, -4, 40);
         i += n;
     }
     slv_button(body, "Changer de cours", 0, to_courses, 0);
@@ -114,10 +193,22 @@ static void show_sheets(void)
     char name[96];
     series_name(s_series_first, name, sizeof(name));
     lv_obj_t *body = slv_page(name, to_series);
+    const slv_theme_t *theme = slv_theme(slv_str(sheet_entry(s_series_first), "theme"));
     for (int i = s_series_first; i < sheet_count() && same_series(s_series_first, i); i++) {
-        char title[160];
+        char title[160], badge[16];
         slv_clean(slv_str(sheet_entry(i), "title"), title, sizeof(title));
-        slv_button(body, title, slv_width(), sheet_chosen, i);
+        lv_obj_t *tile = slv_tile(body, slv_width(), 84, theme->color, sheet_chosen, i);
+        lv_obj_align(slv_image(tile, theme->icon), LV_ALIGN_LEFT_MID, 12, 0);
+        lv_obj_t *label = slv_label(tile, title, &slv_font_title, lv_color_white());
+        lv_obj_set_size(label, slv_width() - 230, lv_font_get_line_height(&slv_font_title));
+        lv_label_set_long_mode(label, LV_LABEL_LONG_MODE_DOTS);
+        lv_obj_align(label, LV_ALIGN_LEFT_MID, 90, 0);
+        const int best = slv_best(slv_str(sheet_entry(i), "id"));
+        if (best < 0) continue;
+        snprintf(badge, sizeof(badge), "%d %%", best);
+        const uint32_t color = best == 100 ? 0x5fe0a8 : best >= 70 ? 0xffc93c : best >= SLV_DONE ? 0xffffff : 0xb8c4c1;
+        lv_obj_align(slv_label(tile, badge, &slv_font_title, lv_color_hex(color)), LV_ALIGN_RIGHT_MID, -20, 0);
+        if (best == 100) lv_obj_align(slv_image(tile, &slv_star), LV_ALIGN_RIGHT_MID, -112, 0);
     }
 }
 
@@ -139,24 +230,35 @@ static void card_tapped(lv_event_t *event)
     lv_obj_set_hidden(more, !lv_obj_is_hidden(more));
 }
 
-static const char *speaker(const char *emoji)
+typedef struct {
+    const char *emoji, *name;
+    const lv_image_dsc_t *face;
+} speaker_t;
+
+static const speaker_t *speaker(const char *emoji)
 {
-    static const char *const names[][2] = {
-        { "🦊", "" }, { "🐰", "Lapin" }, { "🐹", "Hamster" }, { "🐻", "Ours" }, { "🦦", "Loutre" },
-        { "🐑", "Mouton" }, { "🦡", "Blaireau" }, { "🦅", "Aigle" }, { "🦫", "Castor" },
+    static const speaker_t speakers[] = {
+        { "🦊", "Toi", &slv_fox_face }, { "🐰", "Lapin", &slv_rabbit_face }, { "🐹", "Hamster", &slv_hamster },
+        { "🐻", "Ours", &slv_bear }, { "🦦", "Loutre", &slv_otter }, { "🐑", "Mouton", &slv_sheep },
+        { "🦡", "Blaireau", &slv_badger }, { "🦅", "Aigle", &slv_eagle }, { "🦫", "Castor", &slv_beaver },
     };
-    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
-        if (!strncmp(emoji, names[i][0], strlen(names[i][0]))) return names[i][1][0] ? names[i][1] : "Toi";
+    for (size_t i = 0; i < sizeof(speakers) / sizeof(speakers[0]); i++) {
+        if (!strncmp(emoji, speakers[i].emoji, strlen(speakers[i].emoji))) return &speakers[i];
     }
-    return "";
+    return NULL;
 }
 
 static void card(lv_obj_t *body, const cJSON *block)
 {
-    const char *who = speaker(slv_str(block, "s"));
-    const bool mine = !strcmp(who, "Toi");
+    const speaker_t *who = speaker(slv_str(block, "s"));
+    const bool mine = who && who->face == &slv_fox_face;
     lv_obj_t *panel = slv_panel(body, mine ? lv_color_hex(0x2a4540) : SLV_PANEL);
-    if (*who) slv_label(panel, who, &slv_font_text, mine ? SLV_GREEN : lv_color_hex(0xe0a75a));
+    if (who) {
+        lv_obj_t *head = slv_row(panel);
+        slv_image(head, who->face);
+        slv_label(head, who->name, &slv_font_text, mine ? SLV_GREEN : lv_color_hex(0xe0a75a));
+        lv_obj_set_clickable(head, false);          /* the tap is the card's */
+    }
     paragraph(panel, slv_str(block, "x"), &slv_font_title, lv_color_white());
     paragraph(panel, slv_str(block, "n"), &slv_font_text, SLV_MUTED);
     const cJSON *literal = cJSON_GetObjectItem(block, "lit"), *notes = cJSON_GetObjectItem(block, "nt");
@@ -250,7 +352,7 @@ static void show_reading(void)
     for (int i = 0; i < cJSON_GetArraySize(blocks); i++) {
         const cJSON *block = cJSON_GetArrayItem(blocks, i);
         const char *type = slv_str(block, "t");
-        if (!strcmp(type, "h")) paragraph(body, slv_str(block, "x"), &slv_font_title, SLV_GREEN);
+        if (!strcmp(type, "h")) paragraph(body, slv_str(block, "x"), &slv_font_title, lv_color_hex(0xffc93c));
         else if (!strcmp(type, "p") && strcmp(slv_str(block, "x"), "[ASK_USER_NAME]")) paragraph(body, slv_str(block, "x"), &slv_font_text, lv_color_white());
         else if (!strcmp(type, "card")) card(body, block);
         else if (!strcmp(type, "table")) table(body, block);
@@ -289,15 +391,18 @@ static void move(slv_where_t where, int arg)
     if (where == SLV_SHEETS) s_series_first = arg;
     cJSON *quiz = NULL;
     if (where == SLV_READ || where == SLV_QUIZ) {
-        if (where == SLV_READ) s_sheet_at = arg;
+        if (where == SLV_READ) {
+            s_sheet_at = arg;
+        }
         char name[160];
         const char *id = slv_str(sheet_entry(s_sheet_at), "id");
-        const bool has_exercises = cJSON_GetArraySize(cJSON_GetObjectItem(sheet_entry(s_sheet_at), "ex")) > 0;
+        if (where == SLV_READ && *id) slv_last_sheet(id);
+        const bool exercised = cJSON_GetArraySize(cJSON_GetObjectItem(sheet_entry(s_sheet_at), "ex")) > 0;
         snprintf(name, sizeof(name), "exercises/%s.json", id);
         if (where == SLV_QUIZ) quiz = slv_json(slv_course, name);
         else {
             cJSON_Delete(s_exercises);
-            s_exercises = has_exercises ? slv_json(slv_course, name) : NULL;
+            s_exercises = exercised ? slv_json(slv_course, name) : NULL;
             cJSON_Delete(s_sheet);
             snprintf(name, sizeof(name), "sheets/%s.json", id);
             s_sheet = slv_json(slv_course, name);
